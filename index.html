@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Clash Omega: Tiered Economy</title>
+    <style>
+        body { margin: 0; background: #1a1a1d; font-family: 'Segoe UI', sans-serif; display: flex; flex-direction: column; align-items: center; color: white; overflow: hidden; height: 100vh; }
+        #menu-overlay { position: absolute; top:0; left:0; width: 100%; height: 100%; background: #2c3e50; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+        .difficulty-btns button { width: 200px; margin: 5px; border: 2px solid white; transition: 0.3s; }
+        .difficulty-btns button:hover { background: #ecf0f1; color: black; }
+        #stats-hud { background: #34495e; width: 460px; padding: 10px; display: flex; justify-content: space-between; border-bottom: 3px solid #f1c40f; font-weight: bold; }
+        #arena-container { position: relative; border: 5px solid #2c3e50; }
+        canvas { background: #27ae60; display: block; }
+        .ui-panel { width: 460px; background: #2c3e50; padding: 10px; border-radius: 0 0 10px 10px; }
+        #hand { display: flex; gap: 5px; justify-content: center; height: 110px; }
+        .card { width: 85px; height: 110px; border: 3px solid white; border-radius: 8px; background: #ecf0f1; color: #2c3e50; cursor: pointer; text-align: center; position: relative; font-size: 10px; }
+        .card.selected { border: 4px solid #2ecc71; transform: scale(1.05); }
+        .lvl-badge { position: absolute; bottom: 2px; right: 2px; background: #2c3e50; color: white; padding: 2px 5px; border-radius: 4px; font-size: 8px; }
+        .cost { position: absolute; top: -8px; left: -8px; background: #8e44ad; color: white; border-radius: 50%; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border: 2px solid white; }
+        #elixir-bar { height: 12px; background: #9b59b6; width: 0%; transition: width 0.1s linear; border-radius: 6px; margin-bottom: 8px; }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+<div id="menu-overlay">
+    <h1 style="color: #f1c40f; text-shadow: 2px 2px #000;">CLASH OMEGA</h1>
+    <div style="font-size: 20px; margin-bottom: 20px;">💰 <span id="menu-coins">0</span></div>
+    
+    <div class="difficulty-btns">
+        <button onclick="setDiff('weak')" style="background: #95a5a6;">WEAK (Reward: 50)</button><br>
+        <button onclick="setDiff('normal')" style="background: #27ae60;">NORMAL (Reward: 100)</button><br>
+        <button onclick="setDiff('hard')" style="background: #e67e22;">HARD (Reward: 150)</button><br>
+        <button onclick="setDiff('extreme')" style="background: #c0392b;">EXTREME (Reward: 200)</button>
+    </div>
+    
+    <div style="margin-top: 20px;">
+        <button onclick="roll(true)" id="free-btn" style="background: #3498db; color: white;">DAILY FREE ROLL</button>
+        <button onclick="roll(false)" style="background: #f1c40f;">ROLL (50 Coins)</button>
+    </div>
+    <p>Unlocked: <span id="unlocked-txt">0</span>/36</p>
+</div>
+
+<div id="stats-hud">
+    <span>💰 <span id="game-coins">0</span></span>
+    <span id="diff-label">NORMAL</span>
+    <span>ELIXIR: <span id="elixir-txt">5</span></span>
+</div>
+
+<div id="arena-container">
+    <canvas id="arena" width="460" height="480"></canvas>
+</div>
+
+<div class="ui-panel">
+    <div id="elixir-bar"></div>
+    <div id="hand"></div>
+</div>
+
+<script>
+// --- DATABASE ---
+const UNITS = [
+    [{n:"Skeleton",hp:60,d:15,s:1.4,c:2},{n:"Goblin",hp:80,d:12,s:1.7,c:2},{n:"Squire",hp:150,d:20,s:1,c:3}],
+    [{n:"Knight",hp:350,d:25,s:0.9,c:3},{n:"Musket",hp:180,d:45,s:0.8,c:4},{n:"Guard",hp:450,d:15,s:0.7,c:3}],
+    [{n:"Exec",hp:400,d:40,s:0.8,c:5},{n:"Giant",hp:1000,d:20,s:0.4,c:5},{n:"Berserk",hp:350,d:35,s:1.1,c:4}],
+    [{n:"Bandit",hp:400,d:60,s:2.5,c:4},{n:"Ghost",hp:300,d:45,s:1.2,c:3},{n:"E-Wiz",hp:280,d:30,s:1,c:4}],
+    [{n:"Vampire",hp:500,d:55,s:1.3,c:6},{n:"Golem",hp:2000,d:50,s:0.3,c:8},{n:"Phoenix",hp:600,d:75,s:1.4,c:6}],
+    [{n:"Paladin",hp:1500,d:90,s:1,c:8},{n:"Void King",hp:2500,d:130,s:0.5,c:9},{n:"Solaris",hp:1000,d:200,s:1.2,c:9}]
+];
+const COLORS = ['#bdc3c7', '#f1c40f', '#9b59b6', '#3498db', '#e74c3c', '#f39c12'];
+
+// --- STATE & STORAGE ---
+let user = JSON.parse(localStorage.getItem('omega_v2')) || { coins: 150, collection: {}, lastDaily: 0 };
+let game = { running: false, diff: 'normal', reward: 100, elixir: 5, hand: [], selected: null, units: [], towers: [], botT: 0 };
+
+function save() {
+    localStorage.setItem('omega_v2', JSON.stringify(user));
+    document.getElementById('menu-coins').innerText = user.coins;
+    document.getElementById('game-coins').innerText = user.coins;
+    document.getElementById('unlocked-txt').innerText = Object.keys(user.collection).length;
+}
+
+// --- ECONOMY & GACHA ---
+function roll(isFree) {
+    const now = Date.now();
+    if(isFree && now - user.lastDaily < 86400000) return alert("Daily not ready!");
+    if(!isFree && user.coins < 50) return alert("Need 50 coins!");
+
+    if(isFree) user.lastDaily = now; else user.coins -= 50;
+
+    let r = Math.floor(Math.random()*6), u = Math.floor(Math.random()*3);
+    let id = `${r}-${u}`;
+    
+    if(!user.collection[id]) user.collection[id] = 1;
+    else user.collection[id]++; // Level up logic
+
+    alert(`Rolled: ${UNITS[r][u].n}! Level: ${user.collection[id]}`);
+    save();
+}
+
+function setDiff(d) {
+    game.diff = d;
+    const map = { weak: 50, normal: 100, hard: 150, extreme: 200 };
+    game.reward = map[d];
+    if(Object.keys(user.collection).length < 4) return alert("Unlock 4 cards first!");
+    start();
+}
+
+function start() {
+    game.running = true;
+    game.units = []; game.towers = []; game.elixir = 5;
+    document.getElementById('menu-overlay').classList.add('hidden');
+    document.getElementById('diff-label').innerText = game.diff.toUpperCase();
+    
+    for(let i=0; i<3; i++) {
+        game.towers.push({x: 90 + i*140, y: 410, hp: 2000, team: 1});
+        game.towers.push({x: 90 + i*140, y: 70, hp: 2000, team: 2});
+    }
+    game.hand = [];
+    for(let i=0; i<4; i++) game.hand.push(pullFromCollection());
+    renderHand();
+    loop();
+}
+
+function pullFromCollection() {
+    const keys = Object.keys(user.collection);
+    const id = keys[Math.floor(Math.random()*keys.length)];
+    const [r, u] = id.split('-').map(Number);
+    const lvl = user.collection[id];
+    // Level provides 10% bonus per level
+    return { ...UNITS[r][u], r, lvl, hp: UNITS[r][u].hp * (1 + (lvl-1)*0.1), d: UNITS[r][u].d * (1 + (lvl-1)*0.1) };
+}
+
+function renderHand() {
+    const h = document.getElementById('hand');
+    h.innerHTML = '';
+    game.hand.forEach((c, i) => {
+        const d = document.createElement('div');
+        d.className = `card ${game.selected === i ? 'selected' : ''}`;
+        d.style.borderColor = COLORS[c.r];
+        d.innerHTML = `<div class="cost">${c.c}</div><br><b>${c.n}</b><div class="lvl-badge">Lvl ${c.lvl}</div>`;
+        d.onclick = () => { game.selected = i; renderHand(); };
+        h.appendChild(d);
+    });
+}
+
+// --- CORE LOOP ---
+const canvas = document.getElementById('arena');
+const ctx = canvas.getContext('2d');
+
+canvas.addEventListener('mousedown', (e) => {
+    if (game.selected === null) return;
+    const card = game.hand[game.selected];
+    if (game.elixir < card.c) return;
+    const rect = canvas.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    if (y < 240) return;
+
+    game.units.push({ ...card, x: e.clientX - rect.left, y, team: 1, curHp: card.hp });
+    game.elixir -= card.c;
+    game.hand[game.selected] = pullFromCollection();
+    game.selected = null;
+    renderHand();
+});
+
+function loop() {
+    if(!game.running) return;
+    ctx.clearRect(0,0,460,480);
+    game.elixir = Math.min(10, game.elixir + 0.015);
+    document.getElementById('elixir-bar').style.width = (game.elixir * 10) + "%";
+    document.getElementById('elixir-txt').innerText = Math.floor(game.elixir);
+
+    // River
+    ctx.fillStyle = "#2980b9"; ctx.fillRect(0, 235, 460, 10);
+
+    game.towers.forEach(t => {
+        if(t.hp <= 0) return;
+        ctx.fillStyle = t.team === 1 ? '#3498db' : '#e74c3c';
+        ctx.fillRect(t.x-20, t.y-20, 40, 40);
+        ctx.fillStyle = "white"; ctx.fillText(Math.floor(t.hp), t.x-15, t.y-25);
+    });
+
+    game.units.forEach((u, i) => {
+        if(u.curHp <= 0) return game.units.splice(i, 1);
+        let target = [...game.towers, ...game.units].filter(o => o.team !== u.team && (o.hp > 0 || o.curHp > 0))
+            .sort((a,b) => Math.hypot(a.x-u.x, a.y-u.y) - Math.hypot(b.x-u.x, b.y-u.y))[0];
+        
+        if(target) {
+            let d = Math.hypot(target.x - u.x, target.y - u.y);
+            if(d > 30) {
+                u.x += (target.x - u.x)/d * u.s; u.y += (target.y - u.y)/d * u.s;
+            } else {
+                target.hp ? target.hp -= u.d/60 : target.curHp -= u.d/60;
+            }
+        }
+        ctx.fillStyle = COLORS[u.r];
+        ctx.beginPath(); ctx.arc(u.x, u.y, 10, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle = "#2ecc71"; ctx.fillRect(u.x-10, u.y-15, (u.curHp/u.hp)*20, 3);
+    });
+
+    // Difficulty Spawning
+    game.botT++;
+    let spawnRate = { weak: 180, normal: 120, hard: 80, extreme: 40 }[game.diff];
+    if(game.botT > spawnRate) {
+        let r = Math.floor(Math.random()*6), u = Math.floor(Math.random()*3);
+        let stats = UNITS[r][u];
+        // Extreme bot gets level 5 units
+        let mult = game.diff === 'extreme' ? 1.5 : 1;
+        game.units.push({...stats, x: Math.random()*400+30, y: 50, team: 2, curHp: stats.hp*mult, hp: stats.hp*mult, d: stats.d*mult, r});
+        game.botT = 0;
+    }
+
+    // Win/Loss
+    if(game.towers.filter(t => t.team === 2 && t.hp > 0).length === 0) {
+        alert(`VICTORY! +${game.reward} Coins`);
+        user.coins += game.reward;
+        end();
+    } else if(game.towers.filter(t => t.team === 1 && t.hp > 0).length === 0) {
+        alert("DEFEAT!");
+        end();
+    } else {
+        requestAnimationFrame(loop);
+    }
+}
+
+function end() {
+    game.running = false;
+    save();
+    location.reload();
+}
+
+save();
+</script>
+</body>
+</html>
